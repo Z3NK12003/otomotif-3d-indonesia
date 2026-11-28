@@ -130,74 +130,52 @@ on:
         options: ['16', '32', '64']
 
 jobs:
+  # Builds the render matrix from the dispatch inputs. A job-level `if:`
+  # cannot use matrix.* — GitHub evaluates it BEFORE the matrix is applied,
+  # so the first version of this file failed validation with
+  # "Unrecognized named-value: 'matrix'" (Run #1, 28 Nov 19:05 WIB).
+  # Filtering therefore happens here, in a setup job, and `render` takes
+  # its matrix from this job's output.
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+    steps:
+      - name: Build render matrix from dispatch inputs
+        id: build
+        env:
+          VIDEO: ${{ inputs.video }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          video = os.environ['VIDEO']
+          target = os.environ['TARGET']
+          videos = ['3', '4', '5'] if video == 'all' else [video]
+          targets = ['loop1', 'loop2', 'loop3', 'stills'] if target == 'all' else [target]
+          assets = {
+              '3': ('render_loops_v3.py', 'engine_v3.blend'),
+              '4': ('render_loops_v4.py', 'engine_v4.blend'),
+              '5': ('render_loops_v5.py', 'engine_v5.blend'),
+          }
+          include = []
+          for v in videos:
+              script, blend = assets[v]
+              for t in targets:
+                  include.append({'video': v, 'target': t,
+                                  'mode': 'stills' if t == 'stills' else 'loop',
+                                  'script': script, 'blend': blend})
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('matrix=' + json.dumps({'include': include}) + '\n')
+          EOF
+
   render:
+    needs: setup
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - video: '3'
-            target: loop1
-            mode: loop
-            script: render_loops_v3.py
-            blend: engine_v3.blend
-          - video: '3'
-            target: loop2
-            mode: loop
-            script: render_loops_v3.py
-            blend: engine_v3.blend
-          - video: '3'
-            target: loop3
-            mode: loop
-            script: render_loops_v3.py
-            blend: engine_v3.blend
-          - video: '3'
-            target: stills
-            mode: stills
-            script: render_loops_v3.py
-            blend: engine_v3.blend
-          - video: '4'
-            target: loop1
-            mode: loop
-            script: render_loops_v4.py
-            blend: engine_v4.blend
-          - video: '4'
-            target: loop2
-            mode: loop
-            script: render_loops_v4.py
-            blend: engine_v4.blend
-          - video: '4'
-            target: loop3
-            mode: loop
-            script: render_loops_v4.py
-            blend: engine_v4.blend
-          - video: '4'
-            target: stills
-            mode: stills
-            script: render_loops_v4.py
-            blend: engine_v4.blend
-          - video: '5'
-            target: loop1
-            mode: loop
-            script: render_loops_v5.py
-            blend: engine_v5.blend
-          - video: '5'
-            target: loop2
-            mode: loop
-            script: render_loops_v5.py
-            blend: engine_v5.blend
-          - video: '5'
-            target: loop3
-            mode: loop
-            script: render_loops_v5.py
-            blend: engine_v5.blend
-          - video: '5'
-            target: stills
-            mode: stills
-            script: render_loops_v5.py
-            blend: engine_v5.blend
-    if: ${{ (inputs.video == 'all' || inputs.video == matrix.video) && (inputs.target == 'all' || inputs.target == matrix.target) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
