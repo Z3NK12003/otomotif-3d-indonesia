@@ -1,0 +1,279 @@
+# Otomotif 3D Indonesia — Videos #3+#4+#5 (Busi / CVT / Rem): CPU render fallback
+# GitHub Actions (public repo = free Actions minutes)
+#
+# WHY THIS EXISTS
+# Colab refused a GPU again on Sat 28 Nov 2026 ~18:54 WIB:
+#   - axl.hzl.mrx@gmail.com: "Cannot connect to GPU backend — usage limits"
+#     (the "Connect without GPU" offer in the same dialog is CPU-only, not a
+#     GPU; the combined #3+#4+#5 queue never produced a single frame — the
+#     18:30 WIB Drive check found 0/2,160 frames, only the engine .blends).
+#   - andry.murad@gmail.com already refused on Fri 27 Nov ~17:04 WIB
+#     ("Failed to assign a backend — No backend with GPU available"), so the
+#     other account is not a reliable fallback either.
+# The user said "Go, siapkan GitHub Actions" on 28 Nov ~18:56 WIB. This
+# workflow renders the exact same 9 hero loops on GitHub Actions CPU runners
+# instead of waiting for Colab GPU quota to recover.
+#
+# WHAT IT RENDERS (identical to the Colab queue — same scripts, same .blends):
+#   - Video #3 Busi (render_loops_v3.py + engine_v3.blend):
+#       Loop 1 CUTAWAY, Loop 2 720-DEGREE CYCLE, Loop 3 3-CONDITION COMPARISON
+#   - Video #4 CVT (render_loops_v4.py + engine_v4.blend):
+#       Loop 1 ANATOMY, Loop 2 SYNC, Loop 3 CLUTCH
+#   - Video #5 Rem (render_loops_v5.py + engine_v5.blend):
+#       Loop 1 DISC, Loop 2 DRUM, Loop 3 HEAT
+#   Each loop: 240 frames @24fps, 1280x720, 32 samples, OIDN (10 s each).
+#   Each video also renders 2 thumbnail stills at 2560x1440 / 64 samples.
+#   Total: 9 loops x 240 = 2,160 frames + 6 stills.
+#
+# SCRIPT INTERFACE — VERIFIED ON DISK (28 Nov 2026, no differences):
+# All three scripts share render_loops_v2.py's argparse exactly:
+#   --blend (required), --loop {1,2,3}, --stills, --check, --workbench,
+#   --out (required), --frames, --frame-start, --width (1280), --height
+#   (720), --samples (32), --device {AUTO,OPTIX,CUDA,CPU}. --device CPU
+#   forces CPU (the GPU gate otherwise aborts loudly). Frames are written
+#   as frame_####.png into --out, with use_overwrite=False (resume-safe
+#   inside one run). The only per-video differences are handled by the
+#   workflow, not by flag changes:
+#   - Script/.blend pairing, enforced by each script's own [CHECK]
+#     (exits 3 on a wrong .blend): v3 needs HeroPlugHex, SparkBall,
+#     MiniPlugHealthyHex, PlugRig; v4 needs CvtDriver, VariatorRotor,
+#     DrivenRotor, CvtBeltArcVar, CvtBeltArcDrv, CvtCover; v5 needs
+#     BrakeDisc, Caliper, DrumShell, BrakeShoeL, HeatDriver. All three
+#     also require a white world background.
+#   - Still filenames differ per video (v3: thumb_cutaway.png +
+#     thumb_spark.png; v4: thumb_cvt.png + thumb_belt.png; v5:
+#     thumb_cutaway.png + thumb_heat.png) — the workflow uploads
+#     out/video0N/stills/*.png, so no per-video naming is needed.
+#   - Each loop job also writes a record copy engine_vN_pbr.blend into
+#     out/video0N/ (the script saves the keyframed state there). It is
+#     NOT uploaded as an artifact and is harmless; each job runs on its
+#     own runner so there is no collision.
+#
+# HOW IT DIFFERS FROM COLAB
+#   - Blender 4.5.3, same version the .blends were built and verified with
+#     (the ITM template this is copied from uses 4.2.3 — do NOT copy that version).
+#   - CPU device, so no GPU allocation to fight over. 9 loops + 3 stills
+#     sets run as 12 PARALLEL matrix jobs; each has a 360-minute timeout.
+#   - Frames land as Actions artifacts (retention 14 days), NOT in Drive.
+#     Download them from the run page, then assemble/QC on the VM as usual.
+#   - A re-run of one loop starts that loop from frame 1 again (artifacts
+#     are per-run; the script's skip-existing only helps inside a single
+#     run). So dispatch one video/loop at a time only if that one failed.
+#   - Do NOT run this and Colab at the same time — the two routes would
+#     render the same frames twice and waste the night.
+#
+# TIME ESTIMATE — HONESTLY UNKNOWN for these exact loops on Actions CPU.
+# Do not quote a finish time until the first job reports progress. Reference
+# points only: the bright-look test frame took 1:43/frame on the VM's single
+# CPU thread (1280x720/32 samples/OIDN); Actions runners have more cores, and
+# the ITM pipeline's own note says Actions CPU is ~7x faster than Colab CPU
+# for a full episode. The 360-min timeout per job is the guardrail. If a loop
+# job times out at 360 min, re-dispatch it with a smaller --frames range is
+# NOT supported by this workflow — instead split by dispatching that loop
+# alone again and let it restart from frame 1, or lower samples to 16.
+#
+# DEPLOY STEPS (needs the user's go-ahead — creating a repo / pushing needs
+# their GitHub access; nothing here runs anything by itself):
+#   1. Create a PUBLIC GitHub repo (e.g. otomotif-3d-indonesia) — public so
+#      Actions minutes are free (the 2,000-min/month quota is private repos only).
+#   2. Commit into it: engine_v3.blend (2,160,524 B, md5
+#      25d3e9b7fe261c0af7c78318036b271e), engine_v4.blend (2,132,020 B, md5
+#      fedf1bc8108790c9c831ee5b3ddf032c), engine_v5.blend (2,108,552 B, md5
+#      b70a6202bafb661bdea958b22e160247), render_loops_v3.py,
+#      render_loops_v4.py, render_loops_v5.py, and this file at
+#      .github/workflows/otomotif_video030405_cpu_render.yml.
+#   3. Actions tab → this workflow → Run workflow → video: all, target: all
+#      (or one video / one loop / stills).
+#   4. Download the 12 artifacts when done; tell Muse 1 and the usual
+#      assembly + QC follows. The Drive check does NOT cover Actions output
+#      — check the Actions run page instead.
+#
+# LOCKED RULES THIS RESPECTS
+#   - Bright white Jared Owen look is baked into the three engine .blends —
+#     unchanged.
+#   - No labels baked into renders; labels go in post only.
+#   - Nothing here touches Video #1, Video #2, Video #6, or any Nova
+#     episode render. (Nova Ep5 is rendering on the VM right now — this
+#     runs off-VM, so the single-render lock is not violated.)
+
+name: 'Otomotif Videos #3+#4+#5 — CPU render fallback (Blender 4.5.3)'
+
+on:
+  workflow_dispatch:
+    inputs:
+      video:
+        description: 'Which video to render'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - '3'
+          - '4'
+          - '5'
+      target:
+        description: 'What to render'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - loop1
+          - loop2
+          - loop3
+          - stills
+      samples:
+        description: 'Cycles samples per frame (32 = as approved in Gate A)'
+        required: true
+        default: '32'
+        type: choice
+        options: ['16', '32', '64']
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - video: '3'
+            target: loop1
+            mode: loop
+            script: render_loops_v3.py
+            blend: engine_v3.blend
+          - video: '3'
+            target: loop2
+            mode: loop
+            script: render_loops_v3.py
+            blend: engine_v3.blend
+          - video: '3'
+            target: loop3
+            mode: loop
+            script: render_loops_v3.py
+            blend: engine_v3.blend
+          - video: '3'
+            target: stills
+            mode: stills
+            script: render_loops_v3.py
+            blend: engine_v3.blend
+          - video: '4'
+            target: loop1
+            mode: loop
+            script: render_loops_v4.py
+            blend: engine_v4.blend
+          - video: '4'
+            target: loop2
+            mode: loop
+            script: render_loops_v4.py
+            blend: engine_v4.blend
+          - video: '4'
+            target: loop3
+            mode: loop
+            script: render_loops_v4.py
+            blend: engine_v4.blend
+          - video: '4'
+            target: stills
+            mode: stills
+            script: render_loops_v4.py
+            blend: engine_v4.blend
+          - video: '5'
+            target: loop1
+            mode: loop
+            script: render_loops_v5.py
+            blend: engine_v5.blend
+          - video: '5'
+            target: loop2
+            mode: loop
+            script: render_loops_v5.py
+            blend: engine_v5.blend
+          - video: '5'
+            target: loop3
+            mode: loop
+            script: render_loops_v5.py
+            blend: engine_v5.blend
+          - video: '5'
+            target: stills
+            mode: stills
+            script: render_loops_v5.py
+            blend: engine_v5.blend
+    if: ${{ (inputs.video == 'all' || inputs.video == matrix.video) && (inputs.target == 'all' || inputs.target == matrix.target) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Blender 4.5.3
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: /opt/blender-4.5.3
+          key: blender-4.5.3-linux-x64-v1
+
+      - name: Install Blender 4.5.3 (same version the .blends were built with)
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libegl1 libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa xz-utils
+          wget --tries=5 --waitretry=5 --retry-connrefused --timeout=60 -q \
+            https://download.blender.org/release/Blender4.5/blender-4.5.3-linux-x64.tar.xz -O /tmp/blender.tar.xz
+          sudo mkdir -p /opt/blender-4.5.3
+          sudo tar -xf /tmp/blender.tar.xz -C /opt/blender-4.5.3 --strip-components=1
+          rm -f /tmp/blender.tar.xz
+          /opt/blender-4.5.3/blender --version
+
+      - name: Install runtime libs & FFmpeg (cached Blender)
+        if: steps.cache-blender.outputs.cache-hit == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libegl1 libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa
+
+      - name: Verify inputs (script refuses a wrong .blend version itself)
+        run: |
+          ls -la "${{ matrix.blend }}" "${{ matrix.script }}"
+          test -s "${{ matrix.blend }}"
+
+      - name: Render Video #${{ matrix.video }} ${{ matrix.target }} (CPU, 1280x720, ${{ inputs.samples }} samples)
+        run: |
+          mkdir -p out/video0${{ matrix.video }}/loops/loop1 out/video0${{ matrix.video }}/loops/loop2 out/video0${{ matrix.video }}/loops/loop3 out/video0${{ matrix.video }}/stills
+          if [ "${{ matrix.mode }}" = "stills" ]; then
+            /opt/blender-4.5.3/blender -b --python-exit-code 1 \
+              --python "${{ matrix.script }}" -- \
+              --blend "${{ matrix.blend }}" --stills \
+              --width 2560 --height 1440 --samples 64 \
+              --device CPU --out "out/video0${{ matrix.video }}/stills"
+          else
+            TARGET="${{ matrix.target }}"
+            LOOP="${TARGET#loop}"
+            /opt/blender-4.5.3/blender -b --python-exit-code 1 \
+              --python "${{ matrix.script }}" -- \
+              --blend "${{ matrix.blend }}" --loop "$LOOP" \
+              --samples ${{ inputs.samples }} \
+              --device CPU --out "out/video0${{ matrix.video }}/loops/${{ matrix.target }}"
+          fi
+
+      - name: Assemble preview mp4 (loops only)
+        if: matrix.mode == 'loop'
+        run: |
+          ffmpeg -y -framerate 24 -i "out/video0${{ matrix.video }}/loops/${{ matrix.target }}/frame_%04d.png" \
+            -c:v libx264 -preset fast -crf 17 -pix_fmt yuv420p -movflags +faststart \
+            "out/video0${{ matrix.video }}/loops/${{ matrix.target }}/${{ matrix.target }}.mp4"
+          ls "out/video0${{ matrix.video }}/loops/${{ matrix.target }}" | head
+          echo "frames: $(ls out/video0${{ matrix.video }}/loops/${{ matrix.target }}/frame_*.png | wc -l) (expect 240)"
+
+      - name: Upload artifact
+        if: matrix.mode == 'loop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: otomotif-video0${{ matrix.video }}-${{ matrix.target }}-cpu
+          path: out/video0${{ matrix.video }}/loops/${{ matrix.target }}/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload stills artifact
+        if: matrix.mode == 'stills'
+        uses: actions/upload-artifact@v4
+        with:
+          name: otomotif-video0${{ matrix.video }}-stills-cpu
+          path: out/video0${{ matrix.video }}/stills/*.png
+          if-no-files-found: error
+          retention-days: 14
