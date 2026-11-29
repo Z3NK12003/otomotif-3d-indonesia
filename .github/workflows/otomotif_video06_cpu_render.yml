@@ -1,0 +1,210 @@
+# Otomotif 3D Indonesia — Video #6 (Kopling): CPU render fallback
+# GitHub Actions (public repo = free Actions minutes)
+#
+# WHY THIS EXISTS
+# The Kaggle GPU kernel for Video #6 (z3nk11/otomotif-video06-kopling) was
+# CANCELLED on Sat 29 Nov 2026 ~09:45 WIB (status CANCEL_ACKNOWLEDGED, last
+# run 28 Nov 18:24 UTC). It ran only ~46 seconds — GPU check (2x T4)
+# passed, Blender installed, .blend + script verified OK — then the log
+# stopped abruptly with no error message (looks like a manual cancel /
+# session kill, NOT a code failure). No outputs, no frames produced.
+# The user said "Video 6 yg gagal di kaggle lanjut pakai github aja" on
+# 29 Nov ~16:01 WIB: continue Video #6 on GitHub Actions instead.
+#
+# WHAT IT RENDERS (identical to the Kaggle queue — same script, same .blend):
+#   - Video #6 Kopling (render_loops_v6.py + engine_v6.blend,
+#     md5 2bc628d544ca698ee6230fb2c8e64335, 2,007,260 B):
+#       Loop 1 ANATOMY, Loop 2 DISCONNECT, Loop 3 SLIPPING CLUTCH
+#   Each loop: 240 frames @24fps, 1280x720, 32 samples, OIDN (10 s each).
+#   Plus 2 thumbnail stills at 2560x1440 / 64 samples
+#   (thumb_cutaway.png + thumb_clutch.png).
+#   Total: 3 loops x 240 = 720 frames + 2 stills.
+#
+# SCRIPT INTERFACE — VERIFIED ON DISK (29 Nov 2026, no differences):
+# render_loops_v6.py shares render_loops_v2.py's argparse exactly:
+#   --blend (required), --loop {1,2,3}, --stills, --check, --workbench,
+#   --out (required), --frames, --frame-start, --width (1280), --height
+#   (720), --samples (32), --device {AUTO,OPTIX,CUDA,CPU}. --device CPU
+#   forces CPU (the GPU gate otherwise aborts loudly). Frames are written
+#   as frame_####.png into --out, with use_overwrite=False (resume-safe
+#   inside one run). The script references the clutch objects directly
+#   (ClutchDriver, ClutchBasket, ClutchFriction, ClutchSteel, ClutchHub,
+#   ClutchSpring, PressurePlate, ClutchCable, ClutchLever, ClutchPushrod),
+#   so a wrong .blend fails loudly instead of rendering silently wrong.
+#   Still filenames (thumb_cutaway.png + thumb_clutch.png) are handled by
+#   the wildcard upload, no flag change.
+#
+# HOW IT DIFFERS FROM KAGGLE
+#   - Blender 4.5.3, same version the .blend was built and verified with.
+#   - CPU device, so no GPU allocation to fight over. 3 loops + 1 stills
+#     set run as 4 PARALLEL matrix jobs; each has a 360-minute timeout.
+#   - Frames land as Actions artifacts (retention 14 days), NOT in Drive.
+#     Download them from the run page, then assemble/QC on the VM as usual.
+#   - A re-run of one loop starts that loop from frame 1 again (artifacts
+#     are per-run; the script's skip-existing only helps inside a single
+#     run). So dispatch one loop at a time only if that one failed.
+#   - Do NOT run this and Kaggle at the same time — the two routes would
+#     render the same frames twice.
+#
+# TIME ESTIMATE — the same route already proved itself: GitHub Actions Run
+# #2 for Videos #3+#4+#5 COMPLETED 28 Nov 2026 21:10 WIB (all 13 jobs
+# success, 2,160 frames + 6 stills verified). These #6 loops are the same
+# size (240 frames, 1280x720, 32 samples), so the same route should behave
+# the same. Do not quote a finish time until the first job reports
+# progress. The 360-min timeout per job is the guardrail.
+#
+# DEPLOY STEPS:
+#   1. Commit this file at .github/workflows/otomotif_video06_cpu_render.yml
+#      (engine_v6.blend + render_loops_v6.py are already in the repo).
+#   2. Actions tab → this workflow → Run workflow → target: all
+#      (or one loop / stills), samples: 32.
+#   3. Download the 4 artifacts when done; tell Muse 1 and the usual
+#      assembly + QC follows. The Drive check does NOT cover Actions output
+#      — check the Actions run page instead.
+#
+# LOCKED RULES THIS RESPECTS
+#   - Bright white Jared Owen look is baked into engine_v6.blend — unchanged.
+#   - No labels baked into renders; labels go in post only.
+#   - Nothing here touches Video #1, Video #2, Videos #3–#5, or any Nova
+#     episode render. (Nova Ep13 is paused; this runs off-VM, so the
+#     single-render lock is not violated.)
+
+name: 'Otomotif Video #6 Kopling — CPU render fallback (Blender 4.5.3)'
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'What to render'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - loop1
+          - loop2
+          - loop3
+          - stills
+      samples:
+        description: 'Cycles samples per frame (32 = as approved in Gate A)'
+        required: true
+        default: '32'
+        type: choice
+        options: ['16', '32', '64']
+
+jobs:
+  # Builds the render matrix from the dispatch inputs. A job-level `if:`
+  # cannot use matrix.* — GitHub evaluates it BEFORE the matrix is applied,
+  # so filtering happens here, in a setup job, and `render` takes its
+  # matrix from this job's output. (Same pattern as the proven
+  # otomotif_video030405_cpu_render.yml, Run #2 all 13 jobs success.)
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+    steps:
+      - name: Build render matrix from dispatch inputs
+        id: build
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          target = os.environ['TARGET']
+          targets = ['loop1', 'loop2', 'loop3', 'stills'] if target == 'all' else [target]
+          include = []
+          for t in targets:
+              include.append({'video': '6', 'target': t,
+                              'mode': 'stills' if t == 'stills' else 'loop',
+                              'script': 'render_loops_v6.py',
+                              'blend': 'engine_v6.blend'})
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('matrix=' + json.dumps({'include': include}) + '\n')
+          EOF
+
+  render:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Blender 4.5.3
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: /opt/blender-4.5.3
+          key: blender-4.5.3-linux-x64-v1
+
+      - name: Install Blender 4.5.3 (same version the .blend was built with)
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libegl1 libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa xz-utils
+          wget --tries=5 --waitretry=5 --retry-connrefused --timeout=60 -q \
+            https://download.blender.org/release/Blender4.5/blender-4.5.3-linux-x64.tar.xz -O /tmp/blender.tar.xz
+          sudo mkdir -p /opt/blender-4.5.3
+          sudo tar -xf /tmp/blender.tar.xz -C /opt/blender-4.5.3 --strip-components=1
+          rm -f /tmp/blender.tar.xz
+          /opt/blender-4.5.3/blender --version
+
+      - name: Install runtime libs & FFmpeg (cached Blender)
+        if: steps.cache-blender.outputs.cache-hit == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libegl1 libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa
+
+      - name: Verify inputs
+        run: |
+          ls -la "${{ matrix.blend }}" "${{ matrix.script }}"
+          test -s "${{ matrix.blend }}"
+
+      - name: Render Video #${{ matrix.video }} ${{ matrix.target }} (CPU, 1280x720, ${{ inputs.samples }} samples)
+        run: |
+          mkdir -p out/video0${{ matrix.video }}/loops/loop1 out/video0${{ matrix.video }}/loops/loop2 out/video0${{ matrix.video }}/loops/loop3 out/video0${{ matrix.video }}/stills
+          if [ "${{ matrix.mode }}" = "stills" ]; then
+            /opt/blender-4.5.3/blender -b --python-exit-code 1 \
+              --python "${{ matrix.script }}" -- \
+              --blend "${{ matrix.blend }}" --stills \
+              --width 2560 --height 1440 --samples 64 \
+              --device CPU --out "out/video0${{ matrix.video }}/stills"
+          else
+            TARGET="${{ matrix.target }}"
+            LOOP="${TARGET#loop}"
+            /opt/blender-4.5.3/blender -b --python-exit-code 1 \
+              --python "${{ matrix.script }}" -- \
+              --blend "${{ matrix.blend }}" --loop "$LOOP" \
+              --samples ${{ inputs.samples }} \
+              --device CPU --out "out/video0${{ matrix.video }}/loops/${{ matrix.target }}"
+          fi
+
+      - name: Assemble preview mp4 (loops only)
+        if: matrix.mode == 'loop'
+        run: |
+          ffmpeg -y -framerate 24 -i "out/video0${{ matrix.video }}/loops/${{ matrix.target }}/frame_%04d.png" \
+            -c:v libx264 -preset fast -crf 17 -pix_fmt yuv420p -movflags +faststart \
+            "out/video0${{ matrix.video }}/loops/${{ matrix.target }}/${{ matrix.target }}.mp4"
+          ls "out/video0${{ matrix.video }}/loops/${{ matrix.target }}" | head
+          echo "frames: $(ls out/video0${{ matrix.video }}/loops/${{ matrix.target }}/frame_*.png | wc -l) (expect 240)"
+
+      - name: Upload artifact
+        if: matrix.mode == 'loop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: otomotif-video0${{ matrix.video }}-${{ matrix.target }}-cpu
+          path: out/video0${{ matrix.video }}/loops/${{ matrix.target }}/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload stills artifact
+        if: matrix.mode == 'stills'
+        uses: actions/upload-artifact@v4
+        with:
+          name: otomotif-video0${{ matrix.video }}-stills-cpu
+          path: out/video0${{ matrix.video }}/stills/*.png
+          if-no-files-found: error
+          retention-days: 14
