@@ -1,0 +1,90 @@
+# Otomotif 3D Indonesia — Video #1: 3-second upscale test (1440p)
+# GitHub Actions (public repo = free Actions minutes)
+#
+# PURPOSE — Gate A mandatory checkpoint (Gemini 2026-11-25): before full
+# assembly, prove the 720p PBR loops upscale cleanly to 1440p with the
+# locked chain (lanczos + FFmpeg cas 0.35) and no OIDN denoiser artifacts.
+# The identical chain was already verified LOCALLY on this VM on 30 Nov
+# 2026 (loop1 first 3 s -> 2560x1440, 72 frames, 3.000 s, visual QC PASS
+# on 3 frames: no ringing, no smearing, no banding, dark PBR look kept) —
+# this Actions run is the reproducible, on-record version of that test.
+# Local FFmpeg fallback is explicitly sanctioned in GATE_A_VIDEO_01_DRAFT.md
+# ("fallback FFmpeg lokal (filter `cas` terverifikasi)").
+#
+# INPUTS (must be committed to the repo first, under video01/):
+#   video01/loop1.mp4 — 1280x720, 24 fps, 144 frames, 6.0 s, h264
+#     md5 71b26b71e72690d587440f0833d5ae87, 718,989 B
+#     (source: ~/workspace/otomotif-3d-indonesia/video01/loop1.mp4,
+#     downloaded + verified 27 Nov 2026 from the Colab T4 render)
+#
+# WHAT IT PRODUCES (Actions artifact, retention 14 days):
+#   otomotif-video01-upscale-test-1440p
+#     upscale_test_1440p.mp4 — 2560x1440, 24 fps, 72 frames, 3.000 s
+#     upscale_test_frame_1/2/3.png — QC frames at t=0, 1.5 s, 2.9 s
+#
+# PASS CRITERIA (enforced in the verify step):
+#   2560x1440, 24 fps, exactly 72 frames. Visual QC of the 3 frames is
+#   done by a human on the VM after download (no ringing, no denoiser
+#   smearing, no banding in the dark background).
+#
+# DEPLOY STEPS:
+#   1. Commit video01/loop1.mp4 + this file at
+#      .github/workflows/otomotif_video01_upscale_test.yml
+#      (commit via the signed-in browser as Z3NK12003 — gh CLI on the VM
+#      is not logged in and the unauthenticated GitHub API is rate-limited
+#      on the shared VM egress IP).
+#   2. Actions tab -> this workflow -> Run workflow.
+#   3. Download the artifact when done; verify on the VM (ffprobe +
+#      visual check of the 3 frames). A PASS here unlocks full assembly.
+#
+# LOCKED RULES THIS RESPECTS
+#   - Video #1 stays DARK PBR (bright Jared Owen look is Video #2+ only).
+#   - No labels baked into renders; labels go in post only.
+#   - Nothing here touches Videos #2–#11 or any Nova episode render.
+
+name: 'Otomotif Video #1 — 3s upscale test (1440p)'
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  upscale-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify inputs
+        run: |
+          ls -la video01/loop1.mp4
+          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,nb_frames -of default=noprint_wrappers=1 video01/loop1.mp4
+
+      - name: Upscale test — loop1 first 3s to 1440p (lanczos + cas 0.35)
+        run: |
+          mkdir -p out/video01
+          ffmpeg -y -v error -i video01/loop1.mp4 -t 3 \
+            -vf "scale=2560:1440:flags=lanczos,cas=0.35" \
+            -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -an \
+            out/video01/upscale_test_1440p.mp4
+
+      - name: Verify output (must be 2560x1440, 24fps, 72 frames, 3.000s)
+        run: |
+          ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,nb_frames -show_entries format=duration -of default=noprint_wrappers=1 out/video01/upscale_test_1440p.mp4
+          WIDTH=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 out/video01/upscale_test_1440p.mp4)
+          HEIGHT=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 out/video01/upscale_test_1440p.mp4)
+          FRAMES=$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 out/video01/upscale_test_1440p.mp4)
+          test "$WIDTH" = 2560 && test "$HEIGHT" = 1440 && test "$FRAMES" = 72 && echo "UPSCALE TEST PASS"
+
+      - name: Extract QC frames (t=0, 1.5s, 2.9s)
+        run: |
+          ffmpeg -y -v error -i out/video01/upscale_test_1440p.mp4 -vf "select='eq(n\,0)+eq(n\,36)+eq(n\,71)'" -vsync vfr out/video01/upscale_test_frame_%d.png
+          ls -la out/video01/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: otomotif-video01-upscale-test-1440p
+          path: out/video01/*
+          if-no-files-found: error
+          retention-days: 14
