@@ -187,13 +187,13 @@ jobs:
       - name: Verify inputs (exact md5s of the 30 Nov verified files)
         run: |
           ls -la "${{ matrix.blend }}" "${{ matrix.script }}" render_eevee_v1.py
-          printf '%s  %s\n' \
-            'b15549e94c808fa3e58693b5cd690241  eevee_v1_seg3.blend' \
-            'f96d76f16e3ea89f9c927ceca49ba68c  eevee_v1_seg4.blend' \
-            '314045c2ed75314b0320abbbe1ab9168  eevee_v1_seg6.blend' \
-            'd5bcba678c4b76601515cd5daa28a8df  render_eevee_v1.py' \
-            '9fe86e77d61c33e06465a0d56260f560  render_eevee_v1_chunk.py' \
-            > /tmp/eevee_v1_md5.txt
+          cat > /tmp/eevee_v1_md5.txt <<'EOF'
+          b15549e94c808fa3e58693b5cd690241  eevee_v1_seg3.blend
+          f96d76f16e3ea89f9c927ceca49ba68c  eevee_v1_seg4.blend
+          314045c2ed75314b0320abbbe1ab9168  eevee_v1_seg6.blend
+          d5bcba678c4b76601515cd5daa28a8df  render_eevee_v1.py
+          9fe86e77d61c33e06465a0d56260f560  render_eevee_v1_chunk.py
+          EOF
           md5sum -c /tmp/eevee_v1_md5.txt
 
       - name: Render Video #1 EEVEE seg${{ matrix.seg }}${{ matrix.part }} frames ${{ matrix.frame_start }}-${{ matrix.frame_end }} (CPU, 1280x720, ${{ inputs.samples }} samples)
