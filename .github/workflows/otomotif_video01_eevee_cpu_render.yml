@@ -1,0 +1,230 @@
+# Otomotif 3D Indonesia — Video #1 (4-Tak): EEVEE segments CPU render
+# GitHub Actions (public repo = free Actions minutes)
+#
+# WHY THIS EXISTS
+# The Kaggle GPU route for these EEVEE segments died THREE times with the
+# same pattern (Video #1 v1 30 Nov 21:58 WIB, v2 1 Dec ~19:12 WIB, plus
+# Video #6 ~28 Nov): QUEUED, GPU check passed (2x T4), Blender 4.5.3,
+# inputs md5 OK, then the log ends abruptly at t~47-50 s — status
+# CANCEL_ACKNOWLEDGED, 0 frames, no error. The Owner confirmed they
+# cancelled neither #6 nor v1. A dedicated investigation (1 Dec ~19:30 WIB,
+# kaggle/video01/KAGGLE_CANCEL_INVESTIGATION.md) came back INCONCLUSIVE:
+# GPU quota ruled out (155 s used of 108,000 s), no local canceller, no
+# documented Kaggle auto-cancel matches. The Owner decided 1 Dec ~19:30 WIB:
+# move Video #1's EEVEE render to GitHub Actions (the proven Video #6
+# route — its workflow otomotif_video06_cpu_render.yml completed 29 Nov).
+# Do NOT run this and Kaggle at the same time.
+#
+# WHAT IT RENDERS (same .blends + same look as the Kaggle queue):
+#   Seg 3 Hisap    557f (eevee_v1_seg3.blend, md5 b15549e9...): 0 -> 180 deg
+#   Seg 4 Kompresi 526f (eevee_v1_seg4.blend, md5 f96d76f1...): 180 -> 360
+#   Seg 6 Buang    490f (eevee_v1_seg6.blend, md5 314045c2...): 540 -> 720
+#   DARK PBR look, 1280x720, EEVEE-Next, 32 TAA samples (as verified in the
+#   30 Nov check stills, 6/6 PASS). Total 1,573 frames.
+#
+# WHY A CHUNK WRAPPER (read before "simplifying" this away):
+# render_eevee_v1.py keys its angle sweep at frames 1..N where N = --frames,
+# and its camera cuts at absolute frames with `if f > N: break`. Rendering a
+# mid-segment chunk with --frame-start/--frames would therefore render every
+# frame at the END angle with the wrong camera. The new script
+# render_eevee_v1_chunk.py keys the sweep and the cameras at ABSOLUTE frame
+# numbers (1..SEG_FRAMES[seg]) and renders only the requested range, so its
+# frames are pixel-identical to a full-segment render. VALIDATED 1 Dec 2026
+# with the local Blender 4.5.3 (no pixels rendered): probe frames 1/140/
+# 278/279/280/420/557 give IDENTICAL angle + camera values from the original
+# script and from the wrapper (angle 0 -> 180 deg linear; camera cut takes
+# effect AT the keyframe: seg 3 frame 278 = cam A, 279 = cam B).
+# Chunks split AT the camera cuts, so each chunk is a single camera angle:
+#   seg3a 1-278 (278f, cam A) | seg3b 279-557 (279f, cam B)
+#   seg4a 1-262 (262f, cam A) | seg4b 263-526 (264f, cam B)
+#   seg6a 1-244 (244f, cam A) | seg6b 245-490 (246f, cam B)
+# 6 parallel matrix jobs, each with a 360-minute timeout.
+#
+# HOW IT DIFFERS FROM KAGGLE
+#   - Blender 4.5.3, same version the .blends were built and verified with.
+#   - CPU device (EEVEE on llvmpipe), so no GPU allocation to fight over.
+#   - Frames land as Actions artifacts (retention 14 days), NOT in Drive.
+#     Download them from the run page, then assemble/QC on the VM as usual.
+#   - A re-run of one chunk restarts that chunk from its first frame again
+#     (artifacts are per-run; the script's skip-existing only helps inside
+#     a single run). So dispatch one chunk at a time only if that one failed.
+#
+# TIME ESTIMATE — HONESTLY UNKNOWN for EEVEE on Actions CPU. Do not quote a
+# finish time until the first job reports progress. Reference points only:
+# the same segments measured 77-88 s/frame on the VM's single CPU thread
+# (720p/32 samples, 1-core llvmpipe, 28 Nov); Actions runners have 4 vCPUs
+# and llvmpipe is multithreaded, so a large speedup is expected, but the
+# 360-min timeout per job is the guardrail. Worst chunk is 279 frames.
+# If a chunk job times out, re-dispatch that chunk alone (it restarts from
+# its first frame); do NOT lower samples without a Gate A decision — 32 is
+# the verified look.
+#
+# DEPLOY STEPS:
+#   1. Commit this file at .github/workflows/otomotif_video01_eevee_cpu_render.yml
+#      AND render_eevee_v1_chunk.py at the repo root
+#      (eevee_v1_seg{3,4,6}.blend + render_eevee_v1.py are already in the repo).
+#   2. Actions tab → this workflow → Run workflow → target: all
+#      (or one chunk), samples: 32.
+#   3. Download the 6 artifacts when done; verify 1,573 frames
+#      (557+526+490) on the VM, then assembly + QC follows. The Drive check
+#      does NOT cover Actions output — check the Actions run page instead.
+#
+# LOCKED RULES THIS RESPECTS
+#   - Dark PBR look is baked into the eevee_v1_segN.blends — unchanged.
+#   - No labels baked into renders; labels go in post only.
+#   - Nothing here touches Video #2, Videos #3-#11, or any Nova episode
+#     render. (Nova Ep5 assembly is on the VM; this runs off-VM, so the
+#     single-render lock is not violated.)
+
+name: 'Otomotif Video #1 EEVEE segments — CPU render (Blender 4.5.3)'
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'What to render'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - seg3a
+          - seg3b
+          - seg4a
+          - seg4b
+          - seg6a
+          - seg6b
+      samples:
+        description: 'EEVEE TAA samples per frame (32 = as verified 30 Nov)'
+        required: true
+        default: '32'
+        type: choice
+        options: ['16', '32', '64']
+
+jobs:
+  # Builds the render matrix from the dispatch inputs. A job-level `if:`
+  # cannot use matrix.* — GitHub evaluates it BEFORE the matrix is applied,
+  # so filtering happens here, in a setup job, and `render` takes its
+  # matrix from this job's output. (Same pattern as the proven
+  # otomotif_video06_cpu_render.yml and otomotif_video030405_cpu_render.yml.)
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+    steps:
+      - name: Build render matrix from dispatch inputs
+        id: build
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          target = os.environ['TARGET']
+          chunks = [
+              {'seg': '3', 'part': 'a', 'blend': 'eevee_v1_seg3.blend',
+               'frame_start': 1, 'frame_end': 278, 'count': 278},
+              {'seg': '3', 'part': 'b', 'blend': 'eevee_v1_seg3.blend',
+               'frame_start': 279, 'frame_end': 557, 'count': 279},
+              {'seg': '4', 'part': 'a', 'blend': 'eevee_v1_seg4.blend',
+               'frame_start': 1, 'frame_end': 262, 'count': 262},
+              {'seg': '4', 'part': 'b', 'blend': 'eevee_v1_seg4.blend',
+               'frame_start': 263, 'frame_end': 526, 'count': 264},
+              {'seg': '6', 'part': 'a', 'blend': 'eevee_v1_seg6.blend',
+               'frame_start': 1, 'frame_end': 244, 'count': 244},
+              {'seg': '6', 'part': 'b', 'blend': 'eevee_v1_seg6.blend',
+               'frame_start': 245, 'frame_end': 490, 'count': 246},
+          ]
+          wanted = chunks if target == 'all' else [
+              c for c in chunks if 'seg' + c['seg'] + c['part'] == target]
+          include = []
+          for c in wanted:
+              include.append({'seg': c['seg'], 'part': c['part'],
+                              'blend': c['blend'],
+                              'frame_start': c['frame_start'],
+                              'frame_end': c['frame_end'],
+                              'count': c['count'],
+                              'script': 'render_eevee_v1_chunk.py'})
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('matrix=' + json.dumps({'include': include}) + '\n')
+          EOF
+
+  render:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Blender 4.5.3
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: /opt/blender-4.5.3
+          key: blender-4.5.3-linux-x64-v1
+
+      - name: Install Blender 4.5.3 (same version the .blends were built with)
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libegl1 libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa xz-utils
+          wget --tries=5 --waitretry=5 --retry-connrefused --timeout=60 -q \
+            https://download.blender.org/release/Blender4.5/blender-4.5.3-linux-x64.tar.xz -O /tmp/blender.tar.xz
+          sudo mkdir -p /opt/blender-4.5.3
+          sudo tar -xf /tmp/blender.tar.xz -C /opt/blender-4.5.3 --strip-components=1
+          rm -f /tmp/blender.tar.xz
+          /opt/blender-4.5.3/blender --version
+
+      - name: Install runtime libs & FFmpeg (cached Blender)
+        if: steps.cache-blender.outputs.cache-hit == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libegl1 libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libglu1-mesa
+
+      - name: Verify inputs (exact md5s of the 30 Nov verified files)
+        run: |
+          ls -la "${{ matrix.blend }}" "${{ matrix.script }}" render_eevee_v1.py
+          printf '%s  %s\n' \
+            'b15549e94c808fa3e58693b5cd690241  eevee_v1_seg3.blend' \
+            'f96d76f16e3ea89f9c927ceca49ba68c  eevee_v1_seg4.blend' \
+            '314045c2ed75314b0320abbbe1ab9168  eevee_v1_seg6.blend' \
+            'd5bcba678c4b76601515cd5daa28a8df  render_eevee_v1.py' \
+            '9fe86e77d61c33e06465a0d56260f560  render_eevee_v1_chunk.py' \
+            > /tmp/eevee_v1_md5.txt
+          md5sum -c /tmp/eevee_v1_md5.txt
+
+      - name: Render Video #1 EEVEE seg${{ matrix.seg }}${{ matrix.part }} frames ${{ matrix.frame_start }}-${{ matrix.frame_end }} (CPU, 1280x720, ${{ inputs.samples }} samples)
+        run: |
+          mkdir -p "out/video01/eevee/seg${{ matrix.seg }}${{ matrix.part }}"
+          /opt/blender-4.5.3/blender -b --python-exit-code 1 \
+            --python "${{ matrix.script }}" -- \
+            --blend "${{ matrix.blend }}" --seg "${{ matrix.seg }}" \
+            --frame-start ${{ matrix.frame_start }} \
+            --frame-end ${{ matrix.frame_end }} \
+            --samples ${{ inputs.samples }} \
+            --out "out/video01/eevee/seg${{ matrix.seg }}${{ matrix.part }}"
+
+      - name: Count frames (fail loudly on a short render)
+        run: |
+          COUNT=$(find "out/video01/eevee/seg${{ matrix.seg }}${{ matrix.part }}" -name 'frame_*.png' | wc -l)
+          echo "frames: $COUNT (expect ${{ matrix.count }})"
+          test "$COUNT" -eq ${{ matrix.count }}
+
+      - name: Assemble preview mp4
+        run: |
+          ffmpeg -y -framerate 24 -start_number ${{ matrix.frame_start }} \
+            -i "out/video01/eevee/seg${{ matrix.seg }}${{ matrix.part }}/frame_%04d.png" \
+            -c:v libx264 -preset fast -crf 17 -pix_fmt yuv420p -movflags +faststart \
+            "out/video01/eevee/seg${{ matrix.seg }}${{ matrix.part }}/seg${{ matrix.seg }}${{ matrix.part }}.mp4"
+          ls "out/video01/eevee/seg${{ matrix.seg }}${{ matrix.part }}" | head
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: otomotif-video01-seg${{ matrix.seg }}${{ matrix.part }}-eevee-cpu
+          path: out/video01/eevee/seg${{ matrix.seg }}${{ matrix.part }}/*
+          if-no-files-found: error
+          retention-days: 14
